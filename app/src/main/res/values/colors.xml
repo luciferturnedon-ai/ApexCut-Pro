@@ -1,0 +1,5 @@
+<resources>
+    <color name="bg_root">#121212</color>
+    <color name="bg_panel">#1B1B1D</color>
+    <color name="accent_blue">#2D8CEB</color>
+</resources>

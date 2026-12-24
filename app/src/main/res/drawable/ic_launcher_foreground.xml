@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized "Ac" Premiere-inspired emblem with timeline bars -->
+    <path
+        android:fillColor="#38A1FF"
+        android:pathData="M24,70 L39,30 L48,30 L63,70 L54,70 L50.5,60 L36.5,60 L33,70 Z M39,52 L48,52 L43.5,39 Z" />
+    <path
+        android:fillColor="#A78BFA"
+        android:pathData="M65,44 H84 V51 H65 Z" />
+    <path
+        android:fillColor="#2D8CEB"
+        android:pathData="M65,54 H79 V61 H65 Z" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M65,64 H86 V70 H65 Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M58,26 L61,26 L61,76 L58,76 Z" />
+</vector>
