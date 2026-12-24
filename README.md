@@ -4,7 +4,9 @@ Adobe Premiere Pro–inspired non-linear video editor (NLE) built natively for *
 
 ## Download APK
 
-**[Download ApexCut-Pro-v1.0.0.apk](https://github.com/luciferturnedon-ai/ApexCut-Pro/releases/latest/download/ApexCut-Pro-v1.0.0.apk)**
+**[Download ApexCut-Pro-v1.0.0.apk (61 MB)](https://github.com/luciferturnedon-ai/ApexCut-Pro/raw/apk-release/ApexCut-Pro-v1.0.0.apk)**
+
+Or browse the [`apk-release` branch](https://github.com/luciferturnedon-ai/ApexCut-Pro/tree/apk-release) directly.
 
 Install on your Android tablet (enable *Install unknown apps* if prompted), or via ADB:
 
