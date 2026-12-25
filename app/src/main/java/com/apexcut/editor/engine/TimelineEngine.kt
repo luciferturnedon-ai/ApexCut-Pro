@@ -311,10 +311,9 @@ class TimelineEngine(private val maxHistory: Int = 60) {
         val avgSpeed = SlowMotionEngine.averageSpeed(clip.speed)
         val deltaSource = (deltaTimeline * avgSpeed).toLong()
 
-        val clampedSourceIn = (clip.sourceInUs + deltaSource).coerceIn(
-            0L,
-            (clip.sourceOutUs - (minDurUs * avgSpeed).toLong().coerceAtLeast(1_000L)).coerceAtMost(maxSourceDur)
-        )
+        val minSourceSpan = (minDurUs * avgSpeed).toLong().coerceAtLeast(1_000L)
+        val maxAllowedSourceIn = (clip.sourceOutUs - minSourceSpan).coerceIn(0L, maxSourceDur)
+        val clampedSourceIn = (clip.sourceInUs + deltaSource).coerceIn(0L, maxAllowedSourceIn)
         val actualSourceDelta = clampedSourceIn - clip.sourceInUs
         val actualTimelineDelta = (actualSourceDelta / avgSpeed).toLong()
         val finalStart = (clip.timelineStartUs + actualTimelineDelta).coerceAtLeast(0L)

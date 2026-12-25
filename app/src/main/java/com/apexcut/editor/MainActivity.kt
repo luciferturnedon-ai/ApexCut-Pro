@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -128,7 +129,7 @@ private fun ApexCutRootScreen(vm: EditorViewModel) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(PremiereColors.BgRoot)) {
+    Box(modifier = Modifier.fillMaxSize().background(PremiereColors.BgRoot).displayCutoutPadding()) {
         if (state.showHomeScreen) {
             ProjectsHomeScreen(
                 recentProjects = state.recentProjects,
@@ -296,6 +297,7 @@ private fun ApexCutRootScreen(vm: EditorViewModel) {
                     onPasteAttrs = vm::pasteAttributes,
                     onToggleSnap = vm::toggleSnap,
                     onAddTrack = vm::addTrack,
+                    onRemoveTrack = vm::removeTrack,
                     onZoomChange = vm::setZoom,
                     onToggleTrackMute = vm::toggleTrackMute,
                     onToggleTrackSolo = vm::toggleTrackSolo,

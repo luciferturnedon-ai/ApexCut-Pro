@@ -31,7 +31,7 @@ import kotlin.math.min
 /**
  * Multi-track OpenGL ES 2.0 compositor backed by EGL14 ping-pong framebuffers.
  * Works identically for BOTH:
- *  1. Real-time tablet preview (SurfaceTexture from Compose TextureView)
+ *  1. Real-time tablet preview (SurfaceTexture from Compose TextureView + hardware OES video slots)
  *  2. Hardware-accelerated video export (MediaCodec.createInputSurface())
  */
 class EglCompositor(
@@ -50,19 +50,70 @@ class EglCompositor(
     private var demoProgram = 0
     private var oesProgram = 0
 
+    // Cached uniform & attribute locations for high-FPS tablet rendering
+    private var uCompMvp = -1
+    private var uCompTexMatrix = -1
+    private var uCompTexelSize = -1
+    private var uCompBaseTex = -1
+    private var uCompLayerA = -1
+    private var uCompLayerB = -1
+    private var uCompInterpMode = -1
+    private var uCompBlendAlpha = -1
+    private var uCompOpacity = -1
+    private var uCompBlendMode = -1
+    private var uCompTransType = -1
+    private var uCompTransProg = -1
+    private var uCompTimeSec = -1
+    private var uCompColorEnabled = -1
+    private var uCompExposure = -1
+    private var uCompContrast = -1
+    private var uCompHighlights = -1
+    private var uCompShadows = -1
+    private var uCompWhites = -1
+    private var uCompBlacks = -1
+    private var uCompSaturation = -1
+    private var uCompVibrance = -1
+    private var uCompTemperature = -1
+    private var uCompTint = -1
+    private var uCompVignette = -1
+    private var uCompBlur = -1
+    private var uCompSharpen = -1
+    private var uCompGlitch = -1
+    private var uCompGrain = -1
+    private var uCompChromaEnabled = -1
+    private var uCompChromaColor = -1
+    private var uCompChromaSim = -1
+    private var uCompChromaSmooth = -1
+    private var uCompChromaSpill = -1
+
     // Ping-pong accumulation FBOs (so multi-track blend modes read true accumulated background)
     private val accumFbo = IntArray(2)
     private val accumTex = IntArray(2)
     private var accumIndex = 0
 
-    // Scratch FBO for rendering procedural demo patterns before compositing
+    // Scratch FBO for rendering procedural demo patterns or converting OES textures to 2D RGBA
     private val scratchFbo = IntArray(1)
     private val scratchTex = IntArray(1)
+
+    // Reusable 2D textures (avoids glGenTextures/glDeleteTextures churn per frame)
+    private val reusableTexA = IntArray(1)
+    private val reusableTexB = IntArray(1)
+
+    // Flip-Y matrix for Android Bitmap textures
+    private val flipYMatrix = FloatArray(16).apply {
+        Matrix.setIdentityM(this, 0)
+        Matrix.translateM(this, 0, 0f, 1f, 0f)
+        Matrix.scaleM(this, 0, 1f, -1f, 1f)
+    }
 
     private val quadVertices: FloatBuffer
     private val quadTexCoords: FloatBuffer
     private val identityMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val mvpMatrix = FloatArray(16)
+
+    // Cache rendered text bitmap to avoid rebuilding identical frames at 60 fps
+    private var cachedTextKey: String? = null
+    private var cachedTextBitmap: Bitmap? = null
 
     private var initialized = false
 
@@ -130,11 +181,79 @@ class EglCompositor(
         demoProgram = GlShaders.linkProgram(GlShaders.VERTEX_SHADER, GlShaders.DEMO_PATTERN_FRAGMENT)
         oesProgram = GlShaders.linkProgram(GlShaders.VERTEX_SHADER, GlShaders.OES_TO_2D_FRAGMENT)
 
+        // Cache composite shader uniform locations
+        uCompMvp = GLES20.glGetUniformLocation(compositeProgram, "uMvpMatrix")
+        uCompTexMatrix = GLES20.glGetUniformLocation(compositeProgram, "uTexMatrix")
+        uCompTexelSize = GLES20.glGetUniformLocation(compositeProgram, "uTexelSize")
+        uCompBaseTex = GLES20.glGetUniformLocation(compositeProgram, "uBaseTex")
+        uCompLayerA = GLES20.glGetUniformLocation(compositeProgram, "uLayerTexA")
+        uCompLayerB = GLES20.glGetUniformLocation(compositeProgram, "uLayerTexB")
+        uCompInterpMode = GLES20.glGetUniformLocation(compositeProgram, "uInterpMode")
+        uCompBlendAlpha = GLES20.glGetUniformLocation(compositeProgram, "uBlendAlpha")
+        uCompOpacity = GLES20.glGetUniformLocation(compositeProgram, "uOpacity")
+        uCompBlendMode = GLES20.glGetUniformLocation(compositeProgram, "uBlendMode")
+        uCompTransType = GLES20.glGetUniformLocation(compositeProgram, "uTransitionType")
+        uCompTransProg = GLES20.glGetUniformLocation(compositeProgram, "uTransitionProgress")
+        uCompTimeSec = GLES20.glGetUniformLocation(compositeProgram, "uTimeSec")
+        uCompColorEnabled = GLES20.glGetUniformLocation(compositeProgram, "uColorEnabled")
+        uCompExposure = GLES20.glGetUniformLocation(compositeProgram, "uExposure")
+        uCompContrast = GLES20.glGetUniformLocation(compositeProgram, "uContrast")
+        uCompHighlights = GLES20.glGetUniformLocation(compositeProgram, "uHighlights")
+        uCompShadows = GLES20.glGetUniformLocation(compositeProgram, "uShadows")
+        uCompWhites = GLES20.glGetUniformLocation(compositeProgram, "uWhites")
+        uCompBlacks = GLES20.glGetUniformLocation(compositeProgram, "uBlacks")
+        uCompSaturation = GLES20.glGetUniformLocation(compositeProgram, "uSaturation")
+        uCompVibrance = GLES20.glGetUniformLocation(compositeProgram, "uVibrance")
+        uCompTemperature = GLES20.glGetUniformLocation(compositeProgram, "uTemperature")
+        uCompTint = GLES20.glGetUniformLocation(compositeProgram, "uTint")
+        uCompVignette = GLES20.glGetUniformLocation(compositeProgram, "uVignette")
+        uCompBlur = GLES20.glGetUniformLocation(compositeProgram, "uBlur")
+        uCompSharpen = GLES20.glGetUniformLocation(compositeProgram, "uSharpen")
+        uCompGlitch = GLES20.glGetUniformLocation(compositeProgram, "uGlitch")
+        uCompGrain = GLES20.glGetUniformLocation(compositeProgram, "uGrain")
+        uCompChromaEnabled = GLES20.glGetUniformLocation(compositeProgram, "uChromaEnabled")
+        uCompChromaColor = GLES20.glGetUniformLocation(compositeProgram, "uChromaColor")
+        uCompChromaSim = GLES20.glGetUniformLocation(compositeProgram, "uChromaSim")
+        uCompChromaSmooth = GLES20.glGetUniformLocation(compositeProgram, "uChromaSmooth")
+        uCompChromaSpill = GLES20.glGetUniformLocation(compositeProgram, "uChromaSpill")
+
         for (i in 0..1) {
             createFbo(width, height, accumFbo, accumTex, i)
         }
         createFbo(width, height, scratchFbo, scratchTex, 0)
+        initReusableTexture(reusableTexA)
+        initReusableTexture(reusableTexB)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+    }
+
+    private fun initReusableTexture(tex: IntArray) {
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+    }
+
+    fun createExternalOesTexture(): Int {
+        makeCurrent()
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex[0])
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        return tex[0]
+    }
+
+    fun deleteTexture(texId: Int) {
+        if (texId != 0 && initialized) {
+            runCatching {
+                makeCurrent()
+                GLES20.glDeleteTextures(1, intArrayOf(texId), 0)
+            }
+        }
     }
 
     private fun createFbo(w: Int, h: Int, fbos: IntArray, texs: IntArray, index: Int) {
@@ -158,6 +277,32 @@ class EglCompositor(
         GLES20.glViewport(0, 0, width, height)
         GLES20.glClearColor(0.03f, 0.03f, 0.04f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    }
+
+    /**
+     * Draw a live hardware-decoded video frame from a Media3 ExoPlayer SurfaceTexture (OES).
+     * Zero CPU copies — runs straight through all GLSL color/FX/chroma/blend/transition shaders!
+     */
+    fun drawOesClip(
+        oesTexId: Int,
+        oesMatrix: FloatArray,
+        videoW: Int,
+        videoH: Int,
+        clip: TimelineClip,
+        timelineOffsetUs: Long
+    ) {
+        val tex2d = renderOesToScratch(oesTexId, oesMatrix)
+        compositeLayer(
+            texA = tex2d,
+            texB = tex2d,
+            layerW = videoW.coerceAtLeast(1),
+            layerH = videoH.coerceAtLeast(1),
+            clip = clip,
+            timelineOffsetUs = timelineOffsetUs,
+            blendAlpha = 0f,
+            interpMode = TimeInterpolationMode.FRAME_SAMPLING,
+            texMatrix = identityMatrix
+        )
     }
 
     /**
@@ -203,31 +348,29 @@ class EglCompositor(
         interpMode: TimeInterpolationMode,
         flipY: Boolean = true
     ) {
-        val texA = uploadBitmapTexture(bitmapA)
-        val texB = if (bitmapB != null && blendAlpha > 0.002f && interpMode != TimeInterpolationMode.FRAME_SAMPLING) {
-            uploadBitmapTexture(bitmapB)
-        } else texA
+        if (bitmapA.isRecycled) return
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, reusableTexA[0])
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmapA, 0)
 
-        val texMatrix = FloatArray(16).apply {
-            Matrix.setIdentityM(this, 0)
-            if (flipY) {
-                Matrix.translateM(this, 0, 0f, 1f, 0f)
-                Matrix.scaleM(this, 0, 1f, -1f, 1f)
-            }
-        }
+        val useB = bitmapB != null && !bitmapB.isRecycled &&
+            blendAlpha > 0.002f && interpMode != TimeInterpolationMode.FRAME_SAMPLING
+        val texB = if (useB) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, reusableTexB[0])
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmapB!!, 0)
+            reusableTexB[0]
+        } else reusableTexA[0]
+
         compositeLayer(
-            texA = texA,
+            texA = reusableTexA[0],
             texB = texB,
             layerW = bitmapA.width,
             layerH = bitmapA.height,
             clip = clip,
             timelineOffsetUs = timelineOffsetUs,
-            blendAlpha = blendAlpha,
+            blendAlpha = if (useB) blendAlpha else 0f,
             interpMode = interpMode,
-            texMatrix = texMatrix
+            texMatrix = if (flipY) flipYMatrix else identityMatrix
         )
-        GLES20.glDeleteTextures(1, intArrayOf(texA), 0)
-        if (texB != texA) GLES20.glDeleteTextures(1, intArrayOf(texB), 0)
     }
 
     /**
@@ -260,7 +403,21 @@ class EglCompositor(
             textSettings.text.take(count)
         } else textSettings.text
 
-        val bmp = renderTextToBitmap(textSettings.copy(text = visibleText), width, height)
+        val key = "${width}x${height}:${visibleText}:${textSettings.fontFamily}:${textSettings.fontSizeSp}:" +
+            "${textSettings.colorHex}:${textSettings.bold}:${textSettings.italic}:" +
+            "${textSettings.strokeEnabled}:${textSettings.strokeColorHex}:${textSettings.strokeWidth}:" +
+            "${textSettings.shadowEnabled}:${textSettings.backgroundEnabled}:${textSettings.backgroundColorHex}:${textSettings.alignment}"
+
+        val bmp = if (cachedTextKey == key && cachedTextBitmap?.isRecycled == false) {
+            cachedTextBitmap!!
+        } else {
+            cachedTextBitmap?.recycle()
+            renderTextToBitmap(textSettings.copy(text = visibleText), width, height).also {
+                cachedTextKey = key
+                cachedTextBitmap = it
+            }
+        }
+
         val animatedClip = when (textSettings.animation) {
             TextAnimationType.FADE -> clip.copy(transform = clip.transform.copy(opacity = clip.transform.opacity * animP))
             TextAnimationType.SLIDE_UP -> clip.copy(
@@ -282,7 +439,6 @@ class EglCompositor(
             else -> clip
         }
         drawBitmapClip(bmp, null, animatedClip, timelineOffsetUs, 0f, TimeInterpolationMode.FRAME_SAMPLING, flipY = true)
-        bmp.recycle()
     }
 
     private fun compositeLayer(
@@ -301,7 +457,6 @@ class EglCompositor(
         val dur = clip.timelineDurationUs.coerceAtLeast(1L)
         val frac = (timelineOffsetUs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
 
-        // Evaluate keyframed Motion & Transform properties
         val posX = KeyframeEvaluator.evaluate(clip.transform.posXKeyframes, frac, clip.transform.positionX)
         val posY = KeyframeEvaluator.evaluate(clip.transform.posYKeyframes, frac, clip.transform.positionY)
         val scaleUniform = KeyframeEvaluator.evaluate(clip.transform.scaleKeyframes, frac, clip.transform.scaleX)
@@ -321,7 +476,6 @@ class EglCompositor(
         Matrix.rotateM(mvpMatrix, 0, -rotDeg, 0f, 0f, 1f)
         Matrix.scaleM(mvpMatrix, 0, sx * fitX, sy * fitY, 1f)
 
-        // Determine active transition in/out
         var transType = TransitionType.NONE
         var transProgress = 1f
         if (clip.transition.inType != TransitionType.NONE && timelineOffsetUs < clip.transition.inDurationUs) {
@@ -346,65 +500,58 @@ class EglCompositor(
         GLES20.glViewport(0, 0, width, height)
         GLES20.glUseProgram(compositeProgram)
 
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(compositeProgram, "uMvpMatrix"), 1, false, mvpMatrix, 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(compositeProgram, "uTexMatrix"), 1, false, texMatrix, 0)
-        GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(compositeProgram, "uTexelSize"),
-            1f / layerW.coerceAtLeast(1),
-            1f / layerH.coerceAtLeast(1)
-        )
+        GLES20.glUniformMatrix4fv(uCompMvp, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(uCompTexMatrix, 1, false, texMatrix, 0)
+        GLES20.glUniform2f(uCompTexelSize, 1f / layerW.coerceAtLeast(1), 1f / layerH.coerceAtLeast(1))
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, accumTex[srcAccumIdx])
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uBaseTex"), 0)
+        GLES20.glUniform1i(uCompBaseTex, 0)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texA)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uLayerTexA"), 1)
+        GLES20.glUniform1i(uCompLayerA, 1)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texB)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uLayerTexB"), 2)
+        GLES20.glUniform1i(uCompLayerB, 2)
 
         val interpInt = when (interpMode) {
             TimeInterpolationMode.FRAME_SAMPLING -> 0
             TimeInterpolationMode.FRAME_BLENDING -> 1
             TimeInterpolationMode.OPTICAL_FLOW -> 2
         }
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uInterpMode"), interpInt)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlendAlpha"), blendAlpha)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uOpacity"), opacity)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uBlendMode"), fx.blendMode.shaderIndex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uTransitionType"), transType.shaderIndex)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTransitionProgress"), transProgress)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTimeSec"), (clip.timelineStartUs + timelineOffsetUs) / 1_000_000f)
+        GLES20.glUniform1i(uCompInterpMode, interpInt)
+        GLES20.glUniform1f(uCompBlendAlpha, blendAlpha)
+        GLES20.glUniform1f(uCompOpacity, opacity)
+        GLES20.glUniform1i(uCompBlendMode, fx.blendMode.shaderIndex)
+        GLES20.glUniform1i(uCompTransType, transType.shaderIndex)
+        GLES20.glUniform1f(uCompTransProg, transProgress)
+        GLES20.glUniform1f(uCompTimeSec, (clip.timelineStartUs + timelineOffsetUs) / 1_000_000f)
 
-        // Color grading uniforms
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uColorEnabled"), if (cg.enabled) 1 else 0)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uExposure"), cg.exposure)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uContrast"), cg.contrast)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uHighlights"), cg.highlights)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uShadows"), cg.shadows)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uWhites"), cg.whites)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlacks"), cg.blacks)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uSaturation"), cg.saturation)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uVibrance"), cg.vibrance)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTemperature"), cg.temperature)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uTint"), cg.tint)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uVignette"), cg.vignette)
+        GLES20.glUniform1i(uCompColorEnabled, if (cg.enabled) 1 else 0)
+        GLES20.glUniform1f(uCompExposure, cg.exposure)
+        GLES20.glUniform1f(uCompContrast, cg.contrast)
+        GLES20.glUniform1f(uCompHighlights, cg.highlights)
+        GLES20.glUniform1f(uCompShadows, cg.shadows)
+        GLES20.glUniform1f(uCompWhites, cg.whites)
+        GLES20.glUniform1f(uCompBlacks, cg.blacks)
+        GLES20.glUniform1f(uCompSaturation, cg.saturation)
+        GLES20.glUniform1f(uCompVibrance, cg.vibrance)
+        GLES20.glUniform1f(uCompTemperature, cg.temperature)
+        GLES20.glUniform1f(uCompTint, cg.tint)
+        GLES20.glUniform1f(uCompVignette, cg.vignette)
 
-        // Effects uniforms
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uBlur"), fx.blurAmount)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uSharpen"), maxOf(fx.sharpenAmount, cg.sharpen))
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uGlitch"), fx.glitchAmount)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uGrain"), fx.filmGrain)
+        GLES20.glUniform1f(uCompBlur, fx.blurAmount)
+        GLES20.glUniform1f(uCompSharpen, maxOf(fx.sharpenAmount, cg.sharpen))
+        GLES20.glUniform1f(uCompGlitch, fx.glitchAmount)
+        GLES20.glUniform1f(uCompGrain, fx.filmGrain)
 
-        // Chroma key uniforms
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compositeProgram, "uChromaEnabled"), if (fx.chromaKeyEnabled) 1 else 0)
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(compositeProgram, "uChromaColor"), ckR, ckG, ckB)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uChromaSim"), fx.chromaSimilarity)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uChromaSmooth"), fx.chromaSmoothness)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compositeProgram, "uChromaSpill"), fx.chromaSpill)
+        GLES20.glUniform1i(uCompChromaEnabled, if (fx.chromaKeyEnabled) 1 else 0)
+        GLES20.glUniform3f(uCompChromaColor, ckR, ckG, ckB)
+        GLES20.glUniform1f(uCompChromaSim, fx.chromaSimilarity)
+        GLES20.glUniform1f(uCompChromaSmooth, fx.chromaSmoothness)
+        GLES20.glUniform1f(uCompChromaSpill, fx.chromaSpill)
 
         bindQuad(compositeProgram)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -442,18 +589,6 @@ class EglCompositor(
         GLES20.glVertexAttribPointer(posLoc, 3, GLES20.GL_FLOAT, false, 0, quadVertices)
         GLES20.glEnableVertexAttribArray(texLoc)
         GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
-    }
-
-    private fun uploadBitmapTexture(bitmap: Bitmap): Int {
-        val tex = IntArray(1)
-        GLES20.glGenTextures(1, tex, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-        return tex[0]
     }
 
     private fun renderTextToBitmap(settings: TextOverlaySettings, w: Int, h: Int): Bitmap {
@@ -526,12 +661,16 @@ class EglCompositor(
     fun release() {
         if (!initialized) return
         initialized = false
+        cachedTextBitmap?.recycle()
+        cachedTextBitmap = null
         runCatching {
             makeCurrent()
             GLES20.glDeleteFramebuffers(2, accumFbo, 0)
             GLES20.glDeleteTextures(2, accumTex, 0)
             GLES20.glDeleteFramebuffers(1, scratchFbo, 0)
             GLES20.glDeleteTextures(1, scratchTex, 0)
+            GLES20.glDeleteTextures(1, reusableTexA, 0)
+            GLES20.glDeleteTextures(1, reusableTexB, 0)
             if (compositeProgram != 0) GLES20.glDeleteProgram(compositeProgram)
             if (passthroughProgram != 0) GLES20.glDeleteProgram(passthroughProgram)
             if (demoProgram != 0) GLES20.glDeleteProgram(demoProgram)

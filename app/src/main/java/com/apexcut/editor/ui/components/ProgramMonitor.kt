@@ -83,12 +83,13 @@ fun ProgramMonitor(
     onMarkOut: () -> Unit
 ) {
     val aspect = (sequence.width.toFloat() / sequence.height.coerceAtLeast(1)).coerceIn(0.45f, 2.6f)
-    var currentSurface = remember<Surface?> { null }
+    val surfaceHolder = remember { object { var surface: Surface? = null } }
 
     DisposableEffect(Unit) {
         onDispose {
             onSurfaceReady(null, 0, 0)
-            currentSurface?.release()
+            surfaceHolder.surface?.release()
+            surfaceHolder.surface = null
         }
     }
 
@@ -153,19 +154,19 @@ fun ProgramMonitor(
                         TextureView(ctx).apply {
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                    currentSurface?.release()
+                                    surfaceHolder.surface?.release()
                                     val s = Surface(st)
-                                    currentSurface = s
+                                    surfaceHolder.surface = s
                                     onSurfaceReady(s, w, h)
                                 }
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                                    val s = currentSurface ?: Surface(st).also { currentSurface = it }
+                                    val s = surfaceHolder.surface ?: Surface(st).also { surfaceHolder.surface = it }
                                     onSurfaceReady(s, w, h)
                                 }
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     onSurfaceReady(null, 0, 0)
-                                    currentSurface?.release()
-                                    currentSurface = null
+                                    surfaceHolder.surface?.release()
+                                    surfaceHolder.surface = null
                                     return true
                                 }
                                 override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit

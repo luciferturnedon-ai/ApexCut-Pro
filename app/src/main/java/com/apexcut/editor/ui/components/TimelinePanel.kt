@@ -26,7 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -44,13 +44,15 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.apexcut.editor.engine.SlowMotionEngine
 import com.apexcut.editor.model.MediaType
 import com.apexcut.editor.model.Project
@@ -76,8 +79,8 @@ import com.apexcut.editor.model.TransitionType
 import com.apexcut.editor.ui.theme.PremiereColors
 import kotlin.math.roundToInt
 
-private val HEADER_WIDTH_DP = 112.dp
-private val RULER_HEIGHT_DP = 28.dp
+private val HEADER_WIDTH_DP = 118.dp
+private val RULER_HEIGHT_DP = 32.dp
 
 @Composable
 fun TimelinePanel(
@@ -103,6 +106,7 @@ fun TimelinePanel(
     onPasteAttrs: () -> Unit,
     onToggleSnap: () -> Unit,
     onAddTrack: (TrackType) -> Unit,
+    onRemoveTrack: (String) -> Unit,
     onZoomChange: (Float) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackSolo: (String) -> Unit,
@@ -119,9 +123,31 @@ fun TimelinePanel(
     val vScroll = rememberScrollState()
     val density = LocalDensity.current
 
-    val totalSec = ((project.durationUs / 1_000_000f) + 12f).coerceAtLeast(30f)
+    val latestZoom by rememberUpdatedState(zoomPxPerSec)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestTracks by rememberUpdatedState(project.tracks)
+
+    val totalSec = ((project.durationUs / 1_000_000f) + 15f).coerceAtLeast(30f)
     val contentWidthPx = totalSec * zoomPxPerSec
     val contentWidthDp = with(density) { contentWidthPx.toDp() }
+    val totalTracksHeightDp = project.tracks.sumOf { it.heightDp.toDouble() }.toFloat().dp
+
+    // Precompute vertical track center positions (in px) so dragging vertically switches tracks accurately
+    val trackCentersPx = remember(project.tracks, density) {
+        val map = mutableMapOf<String, Float>()
+        var yPx = 0f
+        with(density) {
+            project.tracks.forEach { t ->
+                val h = t.heightDp.dp.toPx()
+                map[t.id] = yPx + h / 2f
+                yPx += h
+            }
+        }
+        map
+    }
+
+    val videoTrackCount = project.tracks.count { it.type == TrackType.VIDEO }
+    val audioTrackCount = project.tracks.count { it.type == TrackType.AUDIO }
 
     Column(
         modifier = modifier
@@ -133,15 +159,14 @@ fun TimelinePanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(38.dp)
                 .background(PremiereColors.BgPanelAlt)
                 .border(1.dp, PremiereColors.Border)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Tool Mode buttons (V, A, B, C, Y, P, H, T)
             ToolMode.entries.forEach { tool ->
                 val sel = tool == activeTool
                 Box(
@@ -149,12 +174,12 @@ fun TimelinePanel(
                         .clip(RoundedCornerShape(4.dp))
                         .background(if (sel) PremiereColors.AccentBlue else PremiereColors.BgSurface)
                         .clickable { onSelectTool(tool) }
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Text(
                         "${tool.shortcut} · ${tool.label.substringBefore(' ')}",
                         color = if (sel) Color.White else PremiereColors.TextSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
                     )
                 }
@@ -173,28 +198,26 @@ fun TimelinePanel(
                     .clip(RoundedCornerShape(4.dp))
                     .background(PremiereColors.BgSurface)
                     .clickable { onCopyAttrs() }
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
             ) {
-                Text("Copy FX", color = PremiereColors.TextPrimary, fontSize = 9.5.sp)
+                Text("Copy FX", color = PremiereColors.TextPrimary, fontSize = 10.sp)
             }
 
             DividerV()
 
-            // Snap Magnet toggle
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (snapEnabled) PremiereColors.AccentBlueDim else PremiereColors.BgSurface)
                     .border(1.dp, if (snapEnabled) PremiereColors.AccentBlue else Color.Transparent, RoundedCornerShape(4.dp))
                     .clickable { onToggleSnap() }
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
             ) {
                 Text("Snap", color = if (snapEnabled) PremiereColors.AccentCyan else PremiereColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
 
             DividerV()
 
-            // Dynamic stacked Track Add buttons
             SmallActionChip("+ V Track", PremiereColors.AccentBlue) { onAddTrack(TrackType.VIDEO) }
             SmallActionChip("+ A Track", PremiereColors.AccentGreen) { onAddTrack(TrackType.AUDIO) }
 
@@ -209,7 +232,7 @@ fun TimelinePanel(
                     activeTrackColor = PremiereColors.AccentBlue,
                     inactiveTrackColor = PremiereColors.BgSurface
                 ),
-                modifier = Modifier.width(100.dp).height(22.dp)
+                modifier = Modifier.width(110.dp).height(24.dp)
             )
         }
 
@@ -224,48 +247,92 @@ fun TimelinePanel(
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
-                    "  ${project.tracks.count { it.type == TrackType.VIDEO }}V / ${project.tracks.count { it.type == TrackType.AUDIO }}A",
+                    "  ${videoTrackCount}V / ${audioTrackCount}A",
                     color = PremiereColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold
                 )
             }
 
-            // Scrollable Timecode Ruler
+            // Scrollable Timecode Ruler (tap or drag scrubs playhead cleanly)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .horizontalScroll(hScroll)
                     .background(Color(0xFF141418))
-                    .pointerInput(zoomPxPerSec) {
-                        detectTapGestures { offset ->
-                            onSeek(((offset.x / zoomPxPerSec) * 1_000_000f).toLong())
-                        }
-                    }
-                    .pointerInput(zoomPxPerSec) {
-                        detectDragGestures { change, _ ->
-                            change.consume()
-                            onSeek(((change.position.x / zoomPxPerSec) * 1_000_000f).toLong())
-                        }
-                    }
             ) {
-                Canvas(modifier = Modifier.width(contentWidthDp).fillMaxHeight()) {
-                    // Work Area bar
-                    val inUs = project.workAreaInUs
-                    val outUs = project.workAreaOutUs
-                    if (inUs != null && outUs != null && outUs > inUs) {
-                        val x1 = (inUs / 1_000_000f) * zoomPxPerSec
-                        val x2 = (outUs / 1_000_000f) * zoomPxPerSec
-                        drawRect(
-                            color = PremiereColors.AccentCyan.copy(alpha = 0.22f),
-                            topLeft = Offset(x1, 0f),
-                            size = androidx.compose.ui.geometry.Size(x2 - x1, 6f)
-                        )
+                Box(
+                    modifier = Modifier
+                        .width(contentWidthDp)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                latestOnSeek(((offset.x / latestZoom) * 1_000_000f).toLong().coerceAtLeast(0L))
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                latestOnSeek(((change.position.x / latestZoom) * 1_000_000f).toLong().coerceAtLeast(0L))
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val inUs = project.workAreaInUs
+                        val outUs = project.workAreaOutUs
+                        if (inUs != null && outUs != null && outUs > inUs) {
+                            val x1 = (inUs / 1_000_000f) * zoomPxPerSec
+                            val x2 = (outUs / 1_000_000f) * zoomPxPerSec
+                            drawRect(
+                                color = PremiereColors.AccentCyan.copy(alpha = 0.24f),
+                                topLeft = Offset(x1, 0f),
+                                size = Size(x2 - x1, 6f)
+                            )
+                        }
+
+                        val secStep = when {
+                            zoomPxPerSec >= 140f -> 1
+                            zoomPxPerSec >= 60f -> 2
+                            else -> 5
+                        }
+                        var sec = 0
+                        while (sec <= totalSec.toInt()) {
+                            val x = sec * zoomPxPerSec
+                            drawLine(PremiereColors.TextMuted, Offset(x, size.height * 0.42f), Offset(x, size.height), strokeWidth = 1.2f)
+                            val mx = (sec + secStep * 0.5f) * zoomPxPerSec
+                            if (mx < size.width) {
+                                drawLine(PremiereColors.Border, Offset(mx, size.height * 0.72f), Offset(mx, size.height), strokeWidth = 1f)
+                            }
+                            sec += secStep
+                        }
+
+                        project.markers.forEach { m ->
+                            val mx = (m.timeUs / 1_000_000f) * zoomPxPerSec
+                            val path = Path().apply {
+                                moveTo(mx - 5f, 2f)
+                                lineTo(mx + 5f, 2f)
+                                lineTo(mx + 5f, 11f)
+                                lineTo(mx, 18f)
+                                lineTo(mx - 5f, 11f)
+                                close()
+                            }
+                            drawPath(path, color = Color(m.color.argbHex))
+                        }
+
+                        val px = (playheadUs / 1_000_000f) * zoomPxPerSec
+                        val head = Path().apply {
+                            moveTo(px - 8f, 0f)
+                            lineTo(px + 8f, 0f)
+                            lineTo(px + 8f, 14f)
+                            lineTo(px, 24f)
+                            lineTo(px - 8f, 14f)
+                            close()
+                        }
+                        drawPath(head, color = PremiereColors.Playhead)
                     }
 
-                    // Major & minor ticks
                     val secStep = when {
                         zoomPxPerSec >= 140f -> 1
                         zoomPxPerSec >= 60f -> 2
@@ -273,65 +340,21 @@ fun TimelinePanel(
                     }
                     var sec = 0
                     while (sec <= totalSec.toInt()) {
-                        val x = sec * zoomPxPerSec
-                        drawLine(PremiereColors.TextMuted, Offset(x, size.height * 0.42f), Offset(x, size.height), strokeWidth = 1.2f)
-                        // Half-second minor tick
-                        val mx = (sec + secStep * 0.5f) * zoomPxPerSec
-                        if (mx < size.width) {
-                            drawLine(PremiereColors.Border, Offset(mx, size.height * 0.72f), Offset(mx, size.height), strokeWidth = 1f)
-                        }
+                        val xPx = (sec * zoomPxPerSec).roundToInt() + 4
+                        Text(
+                            text = "%02d:%02d".format(sec / 60, sec % 60),
+                            color = PremiereColors.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 8.5.sp,
+                            modifier = Modifier.offset { IntOffset(xPx, 1) }
+                        )
                         sec += secStep
                     }
-
-                    // Markers
-                    project.markers.forEach { m ->
-                        val mx = (m.timeUs / 1_000_000f) * zoomPxPerSec
-                        val path = Path().apply {
-                            moveTo(mx - 5f, 2f)
-                            lineTo(mx + 5f, 2f)
-                            lineTo(mx + 5f, 11f)
-                            lineTo(mx, 17f)
-                            lineTo(mx - 5f, 11f)
-                            close()
-                        }
-                        drawPath(path, color = Color(m.color.argbHex))
-                    }
-
-                    // Playhead cap
-                    val px = (playheadUs / 1_000_000f) * zoomPxPerSec
-                    val head = Path().apply {
-                        moveTo(px - 7f, 0f)
-                        lineTo(px + 7f, 0f)
-                        lineTo(px + 7f, 12f)
-                        lineTo(px, 21f)
-                        lineTo(px - 7f, 12f)
-                        close()
-                    }
-                    drawPath(head, color = PremiereColors.Playhead)
-                }
-
-                // Timecode labels overlay
-                val secStep = when {
-                    zoomPxPerSec >= 140f -> 1
-                    zoomPxPerSec >= 60f -> 2
-                    else -> 5
-                }
-                var sec = 0
-                while (sec <= totalSec.toInt()) {
-                    val xPx = (sec * zoomPxPerSec).roundToInt() + 4
-                    Text(
-                        text = "%02d:%02d".format(sec / 60, sec % 60),
-                        color = PremiereColors.TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 8.5.sp,
-                        modifier = Modifier.offset { IntOffset(xPx, 1) }
-                    )
-                    sec += secStep
                 }
             }
         }
 
-        // Scrollable stacked Video & Audio Track Rows + Playhead needle
+        // Scrollable stacked Video & Audio Track Rows + full-height Playhead needle
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -342,13 +365,16 @@ fun TimelinePanel(
                 // Sticky Track Headers Column
                 Column(modifier = Modifier.width(HEADER_WIDTH_DP)) {
                     project.tracks.forEach { track ->
+                        val canDelete = (if (track.type == TrackType.VIDEO) videoTrackCount else audioTrackCount) > 1
                         TrackHeaderCell(
                             track = track,
+                            canDelete = canDelete,
                             onToggleMute = { onToggleTrackMute(track.id) },
                             onToggleSolo = { onToggleTrackSolo(track.id) },
                             onToggleLock = { onToggleTrackLock(track.id) },
                             onToggleVisible = { onToggleTrackVisible(track.id) },
-                            onToggleVoice = { onToggleTrackVoice(track.id) }
+                            onToggleVoice = { onToggleTrackVoice(track.id) },
+                            onDeleteTrack = { onRemoveTrack(track.id) }
                         )
                     }
                 }
@@ -361,6 +387,7 @@ fun TimelinePanel(
                 ) {
                     Column(modifier = Modifier.width(contentWidthDp)) {
                         project.tracks.forEach { track ->
+                            val startCenterY = trackCentersPx[track.id] ?: 0f
                             TrackLaneRow(
                                 track = track,
                                 selectedClipId = selectedClipId,
@@ -370,26 +397,34 @@ fun TimelinePanel(
                                 waveforms = waveforms,
                                 onSelectClip = onSelectClip,
                                 onSplitClipAt = onSplitClipAt,
-                                onMoveClip = onMoveClip,
-                                onTrimIn = onTrimIn,
-                                onTrimOut = onTrimOut,
+                                onMoveClipAbsolute = { clipId, candidateStartUs, dyPx ->
+                                    val sameTypeTracks = latestTracks.filter { it.type == track.type && !it.locked }
+                                    val desiredY = startCenterY + dyPx
+                                    val nearestTrack = sameTypeTracks.minByOrNull { t ->
+                                        kotlin.math.abs((trackCentersPx[t.id] ?: 0f) - desiredY)
+                                    }
+                                    onMoveClip(clipId, candidateStartUs, nearestTrack?.id)
+                                },
+                                onTrimInAbsolute = onTrimIn,
+                                onTrimOutAbsolute = onTrimOut,
                                 onSlipClip = onSlipClip,
                                 onSnapshotHistory = onSnapshotHistory,
                                 onTapEmpty = { xPx ->
                                     onSelectClip(null)
-                                    onSeek(((xPx / zoomPxPerSec) * 1_000_000f).toLong())
+                                    latestOnSeek(((xPx / latestZoom) * 1_000_000f).toLong().coerceAtLeast(0L))
                                 }
                             )
                         }
                     }
 
-                    // Continuous Vertical Playhead Line spanning all tracks
+                    // Continuous Vertical Playhead Line spanning exact total track height
                     val playheadX = ((playheadUs / 1_000_000f) * zoomPxPerSec).roundToInt()
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(playheadX, 0) }
                             .width(2.dp)
-                            .fillMaxHeight()
+                            .height(totalTracksHeightDp)
+                            .zIndex(50f)
                             .background(PremiereColors.Playhead)
                     )
                 }
@@ -401,11 +436,13 @@ fun TimelinePanel(
 @Composable
 private fun TrackHeaderCell(
     track: TimelineTrack,
+    canDelete: Boolean,
     onToggleMute: () -> Unit,
     onToggleSolo: () -> Unit,
     onToggleLock: () -> Unit,
     onToggleVisible: () -> Unit,
-    onToggleVoice: () -> Unit
+    onToggleVoice: () -> Unit,
+    onDeleteTrack: () -> Unit
 ) {
     val isVideo = track.type == TrackType.VIDEO
     val badgeColor = if (isVideo) PremiereColors.AccentBlue else PremiereColors.AccentGreen
@@ -431,7 +468,7 @@ private fun TrackHeaderCell(
         }
         Spacer(Modifier.width(5.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 HeaderChip(
                     label = if (isVideo) "S" else "M",
                     active = if (isVideo) track.solo else track.muted,
@@ -445,14 +482,23 @@ private fun TrackHeaderCell(
                     imageVector = if (track.locked) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = "Lock",
                     tint = if (track.locked) PremiereColors.AccentAmber else PremiereColors.TextMuted,
-                    modifier = Modifier.size(14.dp).clickable { onToggleLock() }
+                    modifier = Modifier.size(15.dp).clickable { onToggleLock() }
                 )
                 if (isVideo) {
                     Icon(
                         imageVector = if (track.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                         contentDescription = "Visible",
                         tint = if (track.visible) PremiereColors.TextPrimary else PremiereColors.TextMuted,
-                        modifier = Modifier.size(14.dp).clickable { onToggleVisible() }
+                        modifier = Modifier.size(15.dp).clickable { onToggleVisible() }
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (canDelete) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Remove track",
+                        tint = PremiereColors.TextMuted,
+                        modifier = Modifier.size(12.dp).clickable { onDeleteTrack() }
                     )
                 }
             }
@@ -492,21 +538,23 @@ private fun TrackLaneRow(
     waveforms: Map<String, FloatArray>,
     onSelectClip: (String?) -> Unit,
     onSplitClipAt: (String, Long) -> Unit,
-    onMoveClip: (String, Long, String?) -> Unit,
-    onTrimIn: (String, Long) -> Unit,
-    onTrimOut: (String, Long) -> Unit,
+    onMoveClipAbsolute: (String, Long, Float) -> Unit,
+    onTrimInAbsolute: (String, Long) -> Unit,
+    onTrimOutAbsolute: (String, Long) -> Unit,
     onSlipClip: (String, Long) -> Unit,
     onSnapshotHistory: () -> Unit,
     onTapEmpty: (Float) -> Unit
 ) {
+    val latestOnTapEmpty by rememberUpdatedState(onTapEmpty)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(track.heightDp.dp)
             .background(if (track.type == TrackType.VIDEO) Color(0xFF17171C) else Color(0xFF131817))
             .border(0.5.dp, PremiereColors.Border)
-            .pointerInput(Unit) {
-                detectTapGestures { offset -> onTapEmpty(offset.x) }
+            .pointerInput(track.id) {
+                detectTapGestures { offset -> latestOnTapEmpty(offset.x) }
             }
     ) {
         track.clips.forEach { clip ->
@@ -519,31 +567,12 @@ private fun TrackLaneRow(
                 trackHeightDp = track.heightDp,
                 thumbnail = thumbnails[clip.assetId],
                 waveform = waveforms[clip.assetId],
-                onTap = { tapX ->
-                    if (activeTool == ToolMode.RAZOR) {
-                        val splitUs = clip.timelineStartUs + ((tapX / zoomPxPerSec) * 1_000_000f).toLong()
-                        onSplitClipAt(clip.id, splitUs)
-                    } else {
-                        onSelectClip(clip.id)
-                    }
-                },
-                onDragDelta = { dx ->
-                    if (activeTool == ToolMode.SLIP) {
-                        val deltaUs = ((dx / zoomPxPerSec) * 1_000_000f).toLong()
-                        onSlipClip(clip.id, deltaUs)
-                    } else {
-                        val deltaUs = ((dx / zoomPxPerSec) * 1_000_000f).toLong()
-                        onMoveClip(clip.id, (clip.timelineStartUs + deltaUs).coerceAtLeast(0L), null)
-                    }
-                },
-                onTrimInDelta = { dx ->
-                    val deltaUs = ((dx / zoomPxPerSec) * 1_000_000f).toLong()
-                    onTrimIn(clip.id, clip.timelineStartUs + deltaUs)
-                },
-                onTrimOutDelta = { dx ->
-                    val deltaUs = ((dx / zoomPxPerSec) * 1_000_000f).toLong()
-                    onTrimOut(clip.id, clip.timelineEndUs + deltaUs)
-                },
+                onSelect = onSelectClip,
+                onSplitAt = onSplitClipAt,
+                onMoveAbsolute = onMoveClipAbsolute,
+                onTrimInAbsolute = onTrimInAbsolute,
+                onTrimOutAbsolute = onTrimOutAbsolute,
+                onSlipClip = onSlipClip,
                 onDragStart = onSnapshotHistory
             )
         }
@@ -560,60 +589,110 @@ private fun TimelineClipItem(
     trackHeightDp: Float,
     thumbnail: Bitmap?,
     waveform: FloatArray?,
-    onTap: (Float) -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onTrimInDelta: (Float) -> Unit,
-    onTrimOutDelta: (Float) -> Unit,
+    onSelect: (String) -> Unit,
+    onSplitAt: (String, Long) -> Unit,
+    onMoveAbsolute: (String, Long, Float) -> Unit,
+    onTrimInAbsolute: (String, Long) -> Unit,
+    onTrimOutAbsolute: (String, Long) -> Unit,
+    onSlipClip: (String, Long) -> Unit,
     onDragStart: () -> Unit
 ) {
     val density = LocalDensity.current
     val xPx = ((clip.timelineStartUs / 1_000_000f) * zoomPxPerSec).roundToInt()
-    val wPx = ((clip.timelineDurationUs / 1_000_000f) * zoomPxPerSec).coerceAtLeast(24f)
+    val wPx = ((clip.timelineDurationUs / 1_000_000f) * zoomPxPerSec).coerceAtLeast(32f)
     val wDp = with(density) { wPx.toDp() }
     val baseColor = Color(clip.colorTagHex)
+
+    // Always read freshest state inside pointerInput gesture loops (fixes stale-closure freeze bug!)
+    val latestClip by rememberUpdatedState(clip)
+    val latestZoom by rememberUpdatedState(zoomPxPerSec)
+    val latestTool by rememberUpdatedState(activeTool)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnSplit by rememberUpdatedState(onSplitAt)
+    val latestOnMove by rememberUpdatedState(onMoveAbsolute)
+    val latestOnTrimIn by rememberUpdatedState(onTrimInAbsolute)
+    val latestOnTrimOut by rememberUpdatedState(onTrimOutAbsolute)
+    val latestOnSlip by rememberUpdatedState(onSlipClip)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+
+    var isDragging by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .offset { IntOffset(xPx, 3) }
             .width(wDp)
             .height((trackHeightDp - 6f).dp)
+            .zIndex(if (isDragging) 30f else if (isSelected) 10f else 1f)
             .clip(RoundedCornerShape(5.dp))
             .background(
                 Brush.verticalGradient(
-                    listOf(baseColor.copy(alpha = 0.85f), baseColor.copy(alpha = 0.45f))
+                    listOf(baseColor.copy(alpha = if (isDragging) 1f else 0.85f), baseColor.copy(alpha = 0.45f))
                 )
             )
             .border(
-                width = if (isSelected) 2.dp else 1.dp,
-                color = if (isSelected) Color.White else baseColor.copy(alpha = 0.9f),
+                width = if (isDragging || isSelected) 2.dp else 1.dp,
+                color = when {
+                    isDragging -> PremiereColors.AccentCyan
+                    isSelected -> Color.White
+                    else -> baseColor.copy(alpha = 0.9f)
+                },
                 shape = RoundedCornerShape(5.dp)
             )
-            .pointerInput(clip.id, activeTool, trackLocked) {
-                detectTapGestures { offset -> onTap(offset.x) }
+            .pointerInput(clip.id, trackLocked) {
+                detectTapGestures { offset ->
+                    val c = latestClip
+                    if (latestTool == ToolMode.RAZOR && !trackLocked) {
+                        val splitUs = c.timelineStartUs + ((offset.x / latestZoom) * 1_000_000f).toLong()
+                        latestOnSplit(c.id, splitUs)
+                    } else {
+                        latestOnSelect(c.id)
+                    }
+                }
             }
-            .pointerInput(clip.id, activeTool, trackLocked, zoomPxPerSec) {
-                if (trackLocked) return@pointerInput
+            .pointerInput(clip.id, trackLocked, activeTool) {
+                if (trackLocked || activeTool == ToolMode.HAND || activeTool == ToolMode.RAZOR) return@pointerInput
+                var rawStartUs = 0L
+                var accumX = 0f
+                var accumY = 0f
                 detectDragGestures(
-                    onDragStart = { onDragStart() },
+                    onDragStart = {
+                        isDragging = true
+                        rawStartUs = latestClip.timelineStartUs
+                        accumX = 0f
+                        accumY = 0f
+                        latestOnSelect(latestClip.id)
+                        latestOnDragStart()
+                    },
+                    onDragEnd = { isDragging = false },
+                    onDragCancel = { isDragging = false },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        onDragDelta(dragAmount.x)
+                        accumX += dragAmount.x
+                        accumY += dragAmount.y
+                        val c = latestClip
+                        if (latestTool == ToolMode.SLIP) {
+                            val deltaUs = ((dragAmount.x / latestZoom) * 1_000_000f).toLong()
+                            latestOnSlip(c.id, deltaUs)
+                        } else {
+                            // Cumulative raw offset lets clips glide 1:1 AND break free cleanly from magnetic snap!
+                            val candidateStartUs = (rawStartUs + ((accumX / latestZoom) * 1_000_000f).toLong())
+                                .coerceAtLeast(0L)
+                            latestOnMove(c.id, candidateStartUs, accumY)
+                        }
                     }
                 )
             }
     ) {
-        // Filmstrip / Thumbnail background for video & image clips
         if (thumbnail != null && !thumbnail.isRecycled && clip.mediaType != MediaType.AUDIO) {
             Image(
                 bitmap = thumbnail.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                alpha = 0.35f,
+                alpha = 0.38f,
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Audio Waveform rendering
         if (clip.mediaType == MediaType.AUDIO && waveform != null && waveform.isNotEmpty()) {
             Canvas(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
                 val barW = (size.width / waveform.size).coerceAtLeast(1.5f)
@@ -631,7 +710,6 @@ private fun TimelineClipItem(
             }
         }
 
-        // Speed Ramp mini curve overlay
         if (clip.speed.rampPoints.isNotEmpty()) {
             Canvas(modifier = Modifier.fillMaxSize().padding(top = 14.dp, bottom = 3.dp)) {
                 val path = Path()
@@ -647,7 +725,6 @@ private fun TimelineClipItem(
             }
         }
 
-        // Transition corner triangles
         if (clip.transition.inType != TransitionType.NONE) {
             Canvas(modifier = Modifier.width(18.dp).fillMaxHeight().align(Alignment.CenterStart)) {
                 val p = Path().apply { moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(0f, size.height); close() }
@@ -661,11 +738,10 @@ private fun TimelineClipItem(
             }
         }
 
-        // Clip Name + Feature Badges
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -688,7 +764,6 @@ private fun TimelineClipItem(
             }
         }
 
-        // Keyframe diamonds along bottom edge
         val kfFracs = (clip.transform.posXKeyframes + clip.transform.posYKeyframes +
             clip.transform.scaleKeyframes + clip.transform.opacityKeyframes +
             clip.audio.volumeKeyframes).map { it.fraction }
@@ -705,35 +780,71 @@ private fun TimelineClipItem(
             }
         }
 
-        // Draggable Left & Right Trim Handles
+        // Tablet-friendly Left & Right Trim Handles (wide 20dp hit target + crisp visual bar)
         if (!trackLocked && isSelected) {
-            var trimAccum by remember { mutableFloatStateOf(0f) }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(10.dp)
+                    .width(20.dp)
                     .fillMaxHeight()
-                    .background(Color.White.copy(alpha = 0.85f))
-                    .pointerInput(clip.id, zoomPxPerSec) {
+                    .pointerInput(clip.id) {
+                        var startInUs = 0L
+                        var accumX = 0f
                         detectDragGestures(
-                            onDragStart = { trimAccum = 0f; onDragStart() },
-                            onDrag = { change, amt -> change.consume(); onTrimInDelta(amt.x) }
+                            onDragStart = {
+                                startInUs = latestClip.timelineStartUs
+                                accumX = 0f
+                                latestOnDragStart()
+                            },
+                            onDrag = { change, amt ->
+                                change.consume()
+                                accumX += amt.x
+                                val candidate = (startInUs + ((accumX / latestZoom) * 1_000_000f).toLong()).coerceAtLeast(0L)
+                                latestOnTrimIn(latestClip.id, candidate)
+                            }
                         )
-                    }
-            )
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(8.dp)
+                        .fillMaxHeight()
+                        .background(Color.White.copy(alpha = 0.9f))
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(10.dp)
+                    .width(20.dp)
                     .fillMaxHeight()
-                    .background(Color.White.copy(alpha = 0.85f))
-                    .pointerInput(clip.id, zoomPxPerSec) {
+                    .pointerInput(clip.id) {
+                        var startEndUs = 0L
+                        var accumX = 0f
                         detectDragGestures(
-                            onDragStart = { trimAccum = 0f; onDragStart() },
-                            onDrag = { change, amt -> change.consume(); onTrimOutDelta(amt.x) }
+                            onDragStart = {
+                                startEndUs = latestClip.timelineEndUs
+                                accumX = 0f
+                                latestOnDragStart()
+                            },
+                            onDrag = { change, amt ->
+                                change.consume()
+                                accumX += amt.x
+                                val candidate = (startEndUs + ((accumX / latestZoom) * 1_000_000f).toLong()).coerceAtLeast(0L)
+                                latestOnTrimOut(latestClip.id, candidate)
+                            }
                         )
-                    }
-            )
+                    },
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(8.dp)
+                        .fillMaxHeight()
+                        .background(Color.White.copy(alpha = 0.9f))
+                )
+            }
         }
     }
 }
@@ -754,13 +865,13 @@ private fun ClipTinyBadge(text: String, color: Color) {
 private fun HeaderChip(label: String, active: Boolean, activeColor: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(16.dp)
+            .size(18.dp)
             .clip(RoundedCornerShape(3.dp))
             .background(if (active) activeColor else PremiereColors.BgSurface)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -771,8 +882,8 @@ private fun ToolbarIconBtn(
     tint: Color,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(28.dp)) {
-        Icon(icon, desc, tint = tint, modifier = Modifier.size(15.dp))
+    IconButton(onClick = onClick, modifier = Modifier.size(30.dp)) {
+        Icon(icon, desc, tint = tint, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -784,10 +895,10 @@ private fun SmallActionChip(label: String, accent: Color, onClick: () -> Unit) {
             .background(accent.copy(alpha = 0.16f))
             .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
             .clickable { onClick() }
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 

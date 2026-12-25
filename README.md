@@ -2,16 +2,21 @@
 
 Adobe Premiere Pro–inspired non-linear video editor (NLE) built natively for **Android Tablets** (Android 10+ / API 29+) using **Kotlin, Jetpack Compose, OpenGL ES 2.0, and Android MediaCodec / MediaMuxer / Media3**.
 
-## Download APK
+## Download APK (v1.1.0)
 
-**[Download ApexCut-Pro-v1.0.0.apk (61 MB)](https://github.com/luciferturnedon-ai/ApexCut-Pro/raw/apk-release/ApexCut-Pro-v1.0.0.apk)**
+**[Download ApexCut-Pro-v1.1.0.apk (62 MB)](https://github.com/luciferturnedon-ai/ApexCut-Pro/raw/apk-release/ApexCut-Pro-v1.1.0.apk)**
 
 Or browse the [`apk-release` branch](https://github.com/luciferturnedon-ai/ApexCut-Pro/tree/apk-release) directly.
+
+> **v1.1.0 fixes (targeted for Android 10–15 / Redmi Pad 2 Pro 5G / HyperOS):**
+> - Replaced blocking preview decoder & buzzing `AudioTrack` loop with hardware-accelerated **Media3 `ExoPlayer` OES video slots + multi-track audio** routed through all GLSL shaders.
+> - Fixed timeline drag gestures (stale closures, snap break-free cumulative offset), enabled **vertical track-to-track dragging** (`V1 ↔ V2 ↔ V3`, `A1 ↔ A2 ↔ A3`), widened tablet trim handles (`20dp`), and fixed playhead height & ruler scrubbing.
+> - Added local cache fallback for non-persistable HyperOS/MIUI gallery URIs and display cutout safe padding.
 
 Install on your Android tablet (enable *Install unknown apps* if prompted), or via ADB:
 
 ```bash
-adb install -r ApexCut-Pro-v1.0.0.apk
+adb install -r ApexCut-Pro-v1.1.0.apk
 ```
 
 ## Key Features

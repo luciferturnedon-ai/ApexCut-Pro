@@ -128,6 +128,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 preloadMediaVisuals(demo)
             }
         }
+        viewModelScope.launch {
+            previewPlayer.playbackError.collect { err ->
+                if (err != null) {
+                    toast(err)
+                    previewPlayer.clearPlaybackError()
+                }
+            }
+        }
     }
 
     // --- Surface & Preview Transport ---
@@ -309,14 +317,27 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val ctx = getApplication<Application>()
             val imported = mutableListOf<MediaAsset>()
             for (uri in uris) {
-                runCatching {
+                val persisted = runCatching {
                     ctx.contentResolver.takePersistableUriPermission(
                         uri,
                         android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
-                }
-                val asset = MediaProbe.probeUri(ctx, uri)
-                if (asset != null) imported.add(asset)
+                }.isSuccess
+                val probe = MediaProbe.probeUri(ctx, uri) ?: continue
+                // HyperOS/MIUI gallery pickers often reject persistable permissions; cache small/medium files locally
+                val finalAsset = if (!persisted && probe.fileSizeBytes in 1L..262_144_000L) {
+                    val safeName = "${probe.id}_${probe.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+                    val destDir = java.io.File(ctx.filesDir, "imported_media").apply { mkdirs() }
+                    val destFile = java.io.File(destDir, safeName)
+                    val copied = runCatching {
+                        ctx.contentResolver.openInputStream(uri)?.use { input ->
+                            destFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        destFile.exists() && destFile.length() > 0L
+                    }.getOrDefault(false)
+                    if (copied) probe.copy(uri = Uri.fromFile(destFile).toString()) else probe
+                } else probe
+                imported.add(finalAsset)
             }
             if (imported.isEmpty()) {
                 toast("No supported video/audio/image found")
@@ -340,6 +361,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (newClipId != null) {
             _uiState.update { it.copy(selectedClipId = newClipId) }
+            val addedStart = _uiState.value.project.findClip(newClipId!!)?.second?.timelineStartUs ?: start
+            previewPlayer.seekTo(addedStart)
             toast("Added ${asset.name} to timeline")
         }
     }

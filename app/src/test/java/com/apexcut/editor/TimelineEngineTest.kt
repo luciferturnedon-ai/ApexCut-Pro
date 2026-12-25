@@ -120,5 +120,22 @@ class TimelineEngineTest {
         val p = engine.addMarker(sampleProject(), 5_000_000L)
         val snapped = engine.snapTime(p, 5_080_000L, 0L, thresholdUs = 150_000L, snapEnabled = true)
         assertEquals(5_000_000L, snapped)
+        // Moving far past threshold breaks free cleanly
+        val free = engine.snapTime(p, 5_350_000L, 0L, thresholdUs = 150_000L, snapEnabled = true)
+        assertEquals(5_350_000L, free)
+    }
+
+    @Test
+    fun moveClipAcrossVideoTracksPreservesLinkedAudioOffset() {
+        val engine = TimelineEngine()
+        val p0 = sampleProject()
+        val (p1, clipId) = engine.addAssetToTimeline(p0, p0.assets.first(), 1_000_000L)
+        val v2 = p1.tracks.first { it.name == "V2" }
+        val p2 = engine.moveClip(p1, clipId!!, 3_500_000L, targetTrackId = v2.id)
+        val (newTrack, movedClip) = p2.findClip(clipId)!!
+        assertEquals("V2", newTrack.name)
+        assertEquals(3_500_000L, movedClip.timelineStartUs)
+        val (_, linkedAudio) = p2.findClip(movedClip.linkedClipId!!)!!
+        assertEquals(3_500_000L, linkedAudio.timelineStartUs)
     }
 }
